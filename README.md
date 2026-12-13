@@ -39,8 +39,6 @@ cd kde-macos
 python3 restore.py check
 ```
 
-> 若仓库尚未在 GitHub 上改名，克隆地址请使用 `https://github.com/takekeyf/fedora-kde-macos.git`。
-
 `check` 会自动识别当前发行版、输出推荐的系统依赖安装命令、检查必需工具、`Python Pillow`、KWin Glass 插件、自动匹配的启动器图标以及字体状态。给 Agent 解析可使用 `python3 restore.py check --json`。
 
 ### 安装系统依赖
