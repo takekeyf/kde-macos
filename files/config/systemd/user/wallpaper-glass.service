@@ -5,4 +5,4 @@ PartOf=graphical-session.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/wallpaper-glass
+ExecStart=/usr/bin/env python3 %h/.local/bin/wallpaper-glass

@@ -1,6 +1,8 @@
 // Executed by Plasma's scripting API. restore.py supplies the options object.
 (function () {
     var target = options.screen;
+    var launcherIcon = options.launcherIcon || 'start-here-kde-symbolic';
+    var targetWallpaper = options.wallpaper || '';
     var shortName = 'org.kde.plasma.';
     var layouts = [
         {edge: 'top', height: 34, length: 'fill', widgets: [
@@ -17,7 +19,7 @@
     settings[shortName + 'digitalclock'] = {Appearance: {
         autoFontAndSize: false, dateDisplayFormat: 'BesideTime', fontFamily: 'Maple Mono NF CN',
         fontSize: 10, fontWeight: 500, showDate: true}};
-    settings[shortName + 'kickoff'] = {General: {icon: 'distributor-logo-fedora'}};
+    settings[shortName + 'kickoff'] = {General: {icon: launcherIcon}};
     settings[shortName + 'icontasks'] = {General: {iconSpacing: 0}};
 
     var screens = [];
@@ -50,18 +52,20 @@
         return existing.some(function (panel) { return matches(panel, spec); });
     });
     var desktop = desktopForScreen(target);
-    var wallpaper = 'file:///usr/share/wallpapers/F45/';
+    function stripSlash(value) { return String(value || '').replace(/\/+$/, ''); }
     function wallpaperMatches() {
-        if (!options.wallpaper) { return true; }
+        if (!targetWallpaper) { return true; }
         if (!desktop || desktop.wallpaperPlugin !== 'org.kde.image') { return false; }
         desktop.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];
-        return String(desktop.readConfig('Image', '')).replace(/\/$/, '') === wallpaper.slice(0, -1);
+        return stripSlash(desktop.readConfig('Image', '')) === stripSlash(targetWallpaper);
     }
     var useWallpaper = !wallpaperMatches();
     var summary = {
-        screen: target, screens: screens, installed: matched && !useWallpaper,
+        screen: target, screens: screens, launcherIcon: launcherIcon,
+        installed: matched && !useWallpaper,
         panels: existing.map(function (p) { return {edge: p.location, height: p.height, widgets: names(p)}; }),
-        planned: matched ? [] : layouts, setFedoraWallpaper: useWallpaper
+        planned: matched ? [] : layouts,
+        setWallpaper: useWallpaper ? targetWallpaper : null
     };
     if (!options.apply || summary.installed) {
         print(JSON.stringify(summary));
@@ -102,12 +106,15 @@
         if (useWallpaper) {
             desktop.wallpaperPlugin = 'org.kde.image';
             desktop.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];
-            desktop.writeConfig('Image', wallpaper);
+            desktop.writeConfig('Image', targetWallpaper);
         }
     } catch (error) {
         created.forEach(function (p) { p.remove(); });
         throw error;
     }
     if (!matched) { existing.forEach(function (p) { p.remove(); }); }
-    print(JSON.stringify({applied: true, screen: target, panelsCreated: created.length, wallpaperChanged: useWallpaper}));
+    print(JSON.stringify({
+        applied: true, screen: target, launcherIcon: launcherIcon,
+        panelsCreated: created.length, wallpaperChanged: useWallpaper
+    }));
 })();

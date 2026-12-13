@@ -149,7 +149,7 @@ Theme=MacTahoe-light
 contrast=4
 frameContrast=0.2
 widgetStyle=Breeze
-LookAndFeelPackage=org.fedoraproject.fedora.desktop
+LookAndFeelPackage=org.kde.breeze.desktop
 
 [WM]
 activeBackground=227,229,231

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Adaptive macOS Liquid Glass controller for KDE Plasma + kwin-effects-glass.
+Adaptive macOS Liquid Glass controller for KDE Plasma 6.
 
 Measures the actual luminance of the current wallpaper (top bar strip, bottom
 dock strip, and full desktop) and adapts:
-  1. Plasma Desktop Theme (FedoraGlass-dark vs FedoraGlass-light) for crisp
-     icon/text legibility.
-  2. KWin Glass per-pixel adaptive tint, glow, brightness & rim specular
-     so Liquid Glass NEVER disappears on dark backgrounds and stays crystal-clear
-     on bright backgrounds.
+  1. Plasma Desktop Theme (FedoraGlass-dark vs FedoraGlass-light, displayed as
+     Liquid Glass Dark/Light) for crisp icon/text legibility in BOTH native Blur
+     and KWin Glass modes.
+  2. When KWin Glass is enabled and loaded: per-pixel adaptive tint, glow,
+     brightness & rim specular so Liquid Glass never disappears on dark
+     backgrounds and stays crystal-clear on bright backgrounds.
 """
 import json
 import os
@@ -37,10 +38,10 @@ def clamp(v, lo, hi):
 
 def sample_wallpaper_luminance():
     outputs = json.loads(command("kscreen-doctor", "-j"))["outputs"]
-    primary = min(
-        (o for o in outputs if o.get("enabled")),
-        key=lambda o: o.get("priority", 1) or 99,
-    )
+    enabled = [o for o in outputs if o.get("enabled")]
+    if not enabled:
+        raise RuntimeError("No enabled display outputs reported by kscreen-doctor")
+    primary = min(enabled, key=lambda o: o.get("priority", 1) or 99)
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     with tempfile.TemporaryDirectory(dir=runtime_dir) as tmp:
         path = Path(tmp) / "wallpaper.png"
@@ -69,36 +70,28 @@ def compute_glass_profile(top_luma: float, bot_luma: float, overall_luma: float)
     Compute continuous adaptive Liquid Glass parameters from wallpaper luminance (0..255).
 
     Even on pitch-black (luma=0) wallpapers:
-      - Raises frosted crystal tint alpha (~0x46 = 27%) + subtle brightness lift (1.07)
+      - Raises frosted crystal tint alpha (~0x48 = 28%) + subtle brightness lift (1.08)
       - Enables per-pixel GPU AutoTintAlpha so dark regions lift luminous glass while
         bright regions stay transparent.
     On mid-tone wallpapers (luma~80..150):
       - Balanced crystalline tint (~0x34 = 20%) + crisp specular rim.
     On bright wallpapers (luma>165):
-      - Airy, clean glass with gentle pearl tint (~0x26 = 15%) and crisp edges.
+      - Airy, clean glass with gentle pearl tint (~0x24 = 14%) and crisp edges.
     """
-    # Effective glass backdrop luminance (weighted towards panel & dock strips)
     panel_luma = 0.45 * top_luma + 0.35 * bot_luma + 0.20 * overall_luma
-    t = clamp(panel_luma / 255.0, 0.0, 1.0)  # 0.0 = pitch black, 1.0 = pure white
+    t = clamp(panel_luma / 255.0, 0.0, 1.0)
 
-    # Adaptive tint alpha: stronger luminous frost on dark backgrounds, lighter on bright ones
-    # Range: 0x48 (72, ~28%) at pitch black -> 0x24 (36, ~14%) at pure white
     tint_alpha = int(round(72 - 36 * t))
     tint_color = f"#{tint_alpha:02X}EDF4FF"
 
-    # Per-pixel GPU AutoTintAlpha scaling bounds (double in [0.0, 1.0])
-    # Guarantees local dark/bright patches (including moving windows) adapt per-pixel!
-    auto_min = round(0.28 - 0.14 * t, 2)  # 0.28 on dark -> 0.14 on light
+    auto_min = round(0.28 - 0.14 * t, 2)
     auto_max = round(1.00, 2)
 
-    # Rim glow alpha: stronger on dark wallpapers so glass edges stay visibly luminous
-    # Range: 0x46 (70) on dark -> 0x24 (36) on light
     glow_alpha = int(round(70 - 34 * t))
     glow_color = f"#{glow_alpha:02X}FFFFFF"
 
-    # Subtle brightness & contrast lift on dark wallpapers so blurred backdrop never turns black
-    brightness = round(1.08 - 0.07 * t, 2)  # 1.08 on dark -> 1.01 on light
-    contrast = round(1.09 - 0.03 * t, 2)    # 1.09 on dark -> 1.06 on light
+    brightness = round(1.08 - 0.07 * t, 2)
+    contrast = round(1.09 - 0.03 * t, 2)
 
     return {
         "TintColor": tint_color,
@@ -142,24 +135,41 @@ def apply_kwin_glass_profile(profile: dict) -> bool:
     return changed
 
 
-def ensure_session_blur():
+def kwin_loaded_effects() -> set[str]:
+    out = command(
+        "qdbus-qt6",
+        "org.kde.KWin",
+        "/Effects",
+        "org.kde.kwin.Effects.loadedEffects",
+        check=False,
+    )
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def ensure_session_blur(glass_enabled: bool) -> set[str]:
+    loaded = kwin_loaded_effects()
+    if not glass_enabled or "glass" in loaded or "blur" in loaded:
+        return loaded
     effects = ("qdbus-qt6", "org.kde.KWin", "/Effects")
     interface = "org.kde.kwin.Effects."
-    loaded = command(*effects, interface + "loadedEffects").splitlines()
-    if "glass" in loaded or "blur" in loaded:
-        return
-    if command("kreadconfig6", "--file", "kwinrc", "--group", "Plugins",
-               "--key", "glassEnabled").lower() != "true":
-        return
     # An incompatible Glass build can remain installed after a KWin update.
     # Load native blur for this session, keeping the preferred plugin configured.
-    if command(*effects, interface + "isEffectSupported", "glass") == "false":
-        if command(*effects, interface + "loadEffect", "blur") == "true":
+    if command(*effects, interface + "isEffectSupported", "glass", check=False) == "false":
+        if command(*effects, interface + "loadEffect", "blur", check=False) == "true":
             print("KWin Glass unavailable; loaded native blur for this session", flush=True)
+            loaded.add("blur")
+    return loaded
 
 
 def main():
-    ensure_session_blur()
+    glass_enabled = (
+        command(
+            "kreadconfig6", "--file", "kwinrc", "--group", "Plugins",
+            "--key", "glassEnabled", check=False,
+        ).lower() == "true"
+    )
+    loaded = ensure_session_blur(glass_enabled)
+
     top, bot, overall = sample_wallpaper_luminance()
     # Top bar carries text/clock/tray icons, so weight top strip strongly for light/dark text choice
     text_level = (2.0 * top + bot + overall) / 4.0
@@ -168,8 +178,14 @@ def main():
         "kreadconfig6", "--file", "plasmarc", "--group", "Theme", "--key", "name",
         check=False,
     )
+    light_threshold = float(os.environ.get("ADAPTIVE_THRESHOLD_LIGHT", "152"))
+    dark_threshold = float(os.environ.get("ADAPTIVE_THRESHOLD_DARK", "128"))
+    mid_threshold = (light_threshold + dark_threshold) / 2.0
     # Hysteresis to avoid rapid flipping around mid-luminance wallpapers
-    threshold = {"FedoraGlass-dark": 152, "FedoraGlass-light": 128}.get(current, 140)
+    threshold = {
+        "FedoraGlass-dark": light_threshold,
+        "FedoraGlass-light": dark_threshold,
+    }.get(current, mid_threshold)
     theme = "FedoraGlass-" + ("light" if text_level >= threshold else "dark")
 
     if theme != current:
@@ -179,13 +195,14 @@ def main():
             flush=True,
         )
 
-    profile = compute_glass_profile(top, bot, overall)
-    if apply_kwin_glass_profile(profile):
-        print(
-            f"Adaptive Liquid Glass updated: Tint={profile['TintColor']} "
-            f"Glow={profile['GlowColor']} Brightness={profile['Brightness']}",
-            flush=True,
-        )
+    if glass_enabled and "glass" in loaded:
+        profile = compute_glass_profile(top, bot, overall)
+        if apply_kwin_glass_profile(profile):
+            print(
+                f"Adaptive Liquid Glass updated: Tint={profile['TintColor']} "
+                f"Glow={profile['GlowColor']} Brightness={profile['Brightness']}",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":
